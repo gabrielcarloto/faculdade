@@ -139,6 +139,7 @@ def tratar_pedido_excluido(pedido):
 
 
 def consumer_worker():
+    print("callback...")
     channel = infra.connect_consumer(
         EXCHANGE, QUEUE, ["pedido.criado", "pedido.excluido"]
     )
@@ -193,7 +194,7 @@ schema = strawberry.Schema(
     query=Query,
 )
 
-app = FastAPI()
+app = FastAPI(lifespan=lifespan)
 graphql_app = GraphQLRouter(schema)
 
 app.include_router(graphql_app, prefix="/graphql")

@@ -18,6 +18,7 @@ BINDINGS = [
     "pedido.enviado",
     "pedido.estoque_ok",
     "estoque.indisponivel",
+    "promocao.disponivel",
 ]
 
 keyring = crypto.get_keyring(MS_NAME)
@@ -32,6 +33,10 @@ def consumer_worker():
 
         try:
             data = json.loads(body)
+
+            if method.routing_key == "promocao.disponivel":
+                return sse.notify("promocao.disponivel", data)
+
             order_id = data["id"]
 
             with state.orders_lock:

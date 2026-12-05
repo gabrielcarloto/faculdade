@@ -172,7 +172,6 @@
     <div class="card">
         <h2>Gerenciador de Promoções</h2>
         <div class="form-group">
-            <input id="promoEmail" placeholder="Seu E-mail">
             <select id="categoria">
                 <option value="A">Categoria A</option>
                 <option value="B">Categoria B</option>
@@ -306,21 +305,15 @@ async function criarPedido() {
 
 // 3. Inscrever-se em promoções (GraphQL Mutation).
 async function registrarInteresse() {
-    const email = document.getElementById("promoEmail").value.trim();
     const categoria = document.getElementById("categoria").value;
-    if (!email) {
-        alert("Digite um e-mail válido.");
-        return;
-    }
-
     const mutation = `
-        mutation SubscribePromo($email: String!, $categories: [String!]!) {
-            subscribePromo(email: $email, categories: $categories)
+        mutation SubscribePromo($categories: [String!]!) {
+            subscribePromo(categories: $categories)
         }
     `;
 
     try {
-        await graphqlRequest(mutation, { email, categories: [categoria] });
+        await graphqlRequest(mutation, { categories: [categoria] });
         alert("Interesse registrado com sucesso!");
     } catch (err) {
         console.error("Erro ao registrar interesse:", err);
@@ -330,21 +323,15 @@ async function registrarInteresse() {
 
 // 4. Cancelar inscrição em promoções (GraphQL Mutation).
 async function cancelarInteresse() {
-    const email = document.getElementById("promoEmail").value.trim();
     const categoria = document.getElementById("categoria").value;
-    if (!email) {
-        alert("Digite o e-mail que deseja cancelar.");
-        return;
-    }
-
     const mutation = `
-        mutation UnsubscribePromo($email: String!, $categories: [String!]!) {
-            unsubscribePromo(email: $email, categories: $categories)
+        mutation UnsubscribePromo($categories: [String!]!) {
+            unsubscribePromo(categories: $categories)
         }
     `;
 
     try {
-        await graphqlRequest(mutation, { email, categories: [categoria] });
+        await graphqlRequest(mutation, { categories: [categoria] });
         alert(`Inscrição na categoria ${categoria} cancelada com sucesso!`);
     } catch (err) {
         console.error("Erro ao cancelar inscrição:", err);
@@ -567,6 +554,11 @@ adicionarListenerNotificacao("estoque.indisponivel", (event) => {
     adicionarMensagem(`❌ Pedido #${dados.id}: Estoque Indisponível${itens ? ` (${itens})` : ""}! Pedido cancelado.`);
 });
 
+adicionarListenerNotificacao("promocao.disponivel", (event) => {
+    const dados = lerDados(event);
+    adicionarMensagem(`🔥 Promoção: ${dados.produto} (${dados.categoria}) com ${dados.desconto}% de desconto. De R$ ${Number(dados.preco_original).toFixed(2)} por R$ ${Number(dados.preco_promocional).toFixed(2)}.`);
+});
+
 adicionarListenerNotificacao("pagamento.pendente", (event) => {
     const dados = lerDados(event);
     const link = dados.link || "";
@@ -584,10 +576,6 @@ adicionarListenerNotificacao("pagamento.aprovado", (event) => {
 
 adicionarListenerNotificacao("pagamento.recusado", (event) => {
     adicionarMensagem(`🔴 Pedido #${lerDados(event).id}: Pagamento Recusado! Pedido cancelado.`);
-});
-
-adicionarListenerNotificacao("pagamento.reprovado", () => {
-    adicionarMensagem("🔴 Pagamento Reprovado!");
 });
 
 adicionarListenerNotificacao("pedido.enviado", (event) => {

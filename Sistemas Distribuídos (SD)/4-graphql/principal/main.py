@@ -167,11 +167,10 @@ class Mutation:
     def subscribe_promo(
         self,
         info: strawberry.Info,
-        email: str,
         categories: list[str],
     ) -> bool:
         messages.publish(
-            {"email": email, "categories": categories},
+            {"categories": categories},
             info.context["rabbit_channel"],
             rabbit.MS_NAME,
             rabbit.keyring,
@@ -184,16 +183,15 @@ class Mutation:
     def unsubscribe_promo(
         self,
         info: strawberry.Info,
-        email: str,
         categories: list[str],
     ) -> bool:
         messages.publish(
-            {"action": "unsubscribe", "email": email, "categories": categories or []},
+            {"categories": categories},
             info.context["rabbit_channel"],
             rabbit.MS_NAME,
             rabbit.keyring,
             rabbit.EXCHANGE,
-            "interesse.promocao",
+            "desinteresse.promocao",
         )
         return True
 
