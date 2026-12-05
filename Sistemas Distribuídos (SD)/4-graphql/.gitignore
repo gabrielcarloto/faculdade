@@ -1,0 +1,4 @@
+__pycache__
+*.pem
+.env
+estoque/estoque.json
