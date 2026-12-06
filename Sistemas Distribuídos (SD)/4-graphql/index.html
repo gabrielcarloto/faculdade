@@ -172,7 +172,6 @@
     <div class="card">
         <h2>Gerenciador de Promoções</h2>
         <div class="form-group">
-            <input id="promoEmail" placeholder="Seu E-mail">
             <select id="categoria">
                 <option value="A">Categoria A</option>
                 <option value="B">Categoria B</option>
@@ -183,13 +182,13 @@
         </div>
     </div>
 
-    <!-- Card 4: Acompanhamento de Pedidos via SSE -->
+    <!-- Card 4: Acompanhamento de Pedidos via GraphQL Subscription (SSE) -->
     <div class="card">
-        <h2>Acompanhamento em Tempo Real (SSE) <span id="statusSSE" class="status-badge disconnected">Desconectado</span></h2>
+        <h2>Acompanhamento em Tempo Real (GraphQL + SSE) <span id="statusSSE" class="status-badge disconnected">Desconectado</span></h2>
         <p style="font-size: 14px; color: #64748b;">A conexão abre sozinha ao carregar a página; cada mudança de status dos pedidos aparece aqui.</p>
         
         <div class="form-group" style="margin-bottom: 15px;">
-            <button class="btn" onclick="conectarSSE()">🔌 Conectar SSE</button>
+            <button class="btn" onclick="conectarSubscription()">🔌 Conectar notificações</button>
         </div>
 
         <div id="notificacoes"></div>
@@ -197,121 +196,149 @@
 </div>
 
 <script>
-const API = "http://localhost:8000";
-let eventSource = null;
+const API = "http://localhost:8000/graphql";
+let subscriptionController = null;
+const notificationListeners = new Map();
 
-// 1. Carregar Catálogo de Produtos (REST GET)
+const GET_PRODUCTS = `
+    query GetProducts {
+        products {
+            id
+            nome
+            preco
+        }
+    }
+`;
+
+// Executa queries e mutations GraphQL usando HTTP normal.
+async function graphqlRequest(query, variables = {}) {
+    const response = await fetch(API, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        body: JSON.stringify({ query, variables }),
+    });
+
+    let result;
+    try {
+        result = await response.json();
+    } catch {
+        throw new Error(`Resposta inválida do GraphQL (HTTP ${response.status}).`);
+    }
+
+    if (!response.ok) {
+        throw new Error(`Erro HTTP ${response.status}: ${JSON.stringify(result)}`);
+    }
+    if (result.errors?.length) {
+        throw new Error(result.errors.map(error => error.message).join("; "));
+    }
+    if (!result.data) {
+        throw new Error("A resposta GraphQL não contém data.");
+    }
+    return result.data;
+}
+
+// 1. Carregar catálogo de produtos (GraphQL Query).
 async function carregarProdutos() {
     try {
-        const response = await fetch(`${API}/produtos`);
-        const produtos = await response.json();
-
+        const data = await graphqlRequest(GET_PRODUCTS);
+        const produtos = data.products ?? [];
         const tbody = document.getElementById("produtos");
-        tbody.innerHTML = "";
+        tbody.replaceChildren();
 
-        if (Array.isArray(produtos) && produtos.length > 0) {
+        if (produtos.length > 0) {
             produtos.forEach(produto => {
-                tbody.innerHTML += `
-                    <tr>
-                        <td><strong>${produto.id ?? '-'}</strong></td>
-                        <td>${produto.nome ?? produto.name ?? 'Sem nome'}</td>
-                        <td>R$ ${Number(produto.preco ?? produto.price ?? 0).toFixed(2)}</td>
-                    </tr>
-                `;
+                const tr = document.createElement("tr");
+                const id = document.createElement("td");
+                const nome = document.createElement("td");
+                const preco = document.createElement("td");
+                const strong = document.createElement("strong");
+
+                strong.textContent = produto.id ?? "-";
+                id.appendChild(strong);
+                nome.textContent = produto.nome ?? "Sem nome";
+                preco.textContent = `R$ ${Number(produto.preco ?? 0).toFixed(2)}`;
+                tr.append(id, nome, preco);
+                tbody.appendChild(tr);
             });
         } else {
-            tbody.innerHTML = `<tr><td colspan="3" style="text-align: center;">Nenhum produto disponível.</td></tr>`;
+            tbody.innerHTML = '<tr><td colspan="3" style="text-align: center;">Nenhum produto disponível.</td></tr>';
         }
     } catch (err) {
         console.error("Erro ao carregar produtos:", err);
-        alert("Erro ao conectar com o serviço de produtos.");
+        alert(`Erro ao carregar produtos: ${err.message}`);
     }
 }
 
-// 2. Criar Pedido (REST POST)
+// 2. Criar pedido (GraphQL Mutation).
 async function criarPedido() {
     const produtoId = Number(document.getElementById("produtoId").value);
     const quantidade = Number(document.getElementById("quantidade").value);
 
-    if (!produtoId || !quantidade) {
-        alert("Preencha o ID do Produto e a Quantidade.");
+    if (!Number.isSafeInteger(produtoId) || produtoId <= 0 ||
+        !Number.isSafeInteger(quantidade) || quantidade <= 0) {
+        alert("Informe um ID de produto e uma quantidade válidos.");
         return;
     }
 
-    try {
-        const response = await fetch(`${API}/pedidos`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify([
-                { id: produtoId, quantity: quantidade }
-            ])
-        });
-
-        // Se deu certo, a confirmação chega pelo SSE (evento pedido.criado)
-        if (!response.ok) {
-            const erro = await response.json();
-            alert("Erro ao criar pedido: " + JSON.stringify(erro.detail || erro));
+    const mutation = `
+        mutation CreateOrder($orderList: [ProductOrderInput!]!) {
+            createOrder(orderList: $orderList) {
+                id
+                products { id quantity }
+            }
         }
+    `;
+
+    try {
+        const data = await graphqlRequest(mutation, {
+            orderList: [{ id: String(produtoId), quantity: quantidade }],
+        });
+        adicionarMensagem(`🛍️ Solicitação de pedido #${data.createOrder.id} enviada.`);
     } catch (err) {
-        alert("Erro de conexão ao criar pedido.");
+        console.error("Erro ao criar pedido:", err);
+        alert(`Erro ao criar pedido: ${err.message}`);
     }
 }
 
-// 3. Inscrição em Promoções (REST POST)
+// 3. Inscrever-se em promoções (GraphQL Mutation).
 async function registrarInteresse() {
-    const email = document.getElementById("promoEmail").value;
     const categoria = document.getElementById("categoria").value;
-
-    if (!email) {
-        alert("Digite um e-mail válido.");
-        return;
-    }
+    const mutation = `
+        mutation SubscribePromo($categories: [String!]!) {
+            subscribePromo(categories: $categories)
+        }
+    `;
 
     try {
-        const response = await fetch(`${API}/promo`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                email: email,
-                categories: [categoria]
-            })
-        });
-
-        if (response.ok) {
-            alert("Interesse registrado com sucesso!");
-        } else {
-            alert("Erro ao registrar interesse.");
-        }
+        await graphqlRequest(mutation, { categories: [categoria] });
+        alert("Interesse registrado com sucesso!");
     } catch (err) {
-        alert("Erro de conexão ao registrar promoção.");
+        console.error("Erro ao registrar interesse:", err);
+        alert(`Erro ao registrar interesse: ${err.message}`);
     }
 }
 
-// 4. Cancelar Inscrição em Promoções (REST DELETE)
+// 4. Cancelar inscrição em promoções (GraphQL Mutation).
 async function cancelarInteresse() {
-    const email = document.getElementById("promoEmail").value;
     const categoria = document.getElementById("categoria").value;
-
-    if (!email) {
-        alert("Digite o e-mail que deseja cancelar.");
-        return;
-    }
+    const mutation = `
+        mutation UnsubscribePromo($categories: [String!]!) {
+            unsubscribePromo(categories: $categories)
+        }
+    `;
 
     try {
-        // cancela só a categoria selecionada (sem ?categories= cancelaria todas)
-        const url = `${API}/promo/${encodeURIComponent(email)}?categories=${encodeURIComponent(categoria)}`;
-        const response = await fetch(url, { method: "DELETE" });
-
-        if (response.ok) {
-            alert(`Inscrição na categoria ${categoria} cancelada com sucesso!`);
-        } else {
-            alert("Erro ao cancelar inscrição.");
-        }
+        await graphqlRequest(mutation, { categories: [categoria] });
+        alert(`Inscrição na categoria ${categoria} cancelada com sucesso!`);
     } catch (err) {
-        alert("Erro de conexão ao cancelar promoção.");
+        console.error("Erro ao cancelar inscrição:", err);
+        alert(`Erro ao cancelar inscrição: ${err.message}`);
     }
 }
-// Função auxiliar para registrar mensagens no painel estilo terminal
+
 function adicionarMensagem(mensagem) {
     const caixa = document.getElementById("notificacoes");
     const div = document.createElement("div");
@@ -321,7 +348,6 @@ function adicionarMensagem(mensagem) {
     caixa.scrollTop = caixa.scrollHeight;
 }
 
-// Mensagem com link clicável no painel (usada para o link de pagamento)
 function adicionarLink(texto, url) {
     const caixa = document.getElementById("notificacoes");
     const div = document.createElement("div");
@@ -329,6 +355,7 @@ function adicionarLink(texto, url) {
     const a = document.createElement("a");
     a.href = url;
     a.target = "_blank";
+    a.rel = "noopener noreferrer";
     a.textContent = texto;
     a.style.color = "#facc15";
     div.append(`[${new Date().toLocaleTimeString()}] 👉 `, a);
@@ -336,95 +363,234 @@ function adicionarLink(texto, url) {
     caixa.scrollTop = caixa.scrollHeight;
 }
 
-// Dados JSON de um evento SSE, ex.: {"id": 1234, "link": "http://..."}
+// Mantém a interface addEventListener(eventName, callback) do EventSource anterior.
+function adicionarListenerNotificacao(eventName, listener) {
+    if (!notificationListeners.has(eventName)) {
+        notificationListeners.set(eventName, new Set());
+    }
+    notificationListeners.get(eventName).add(listener);
+}
+
+function emitirNotificacao(notification) {
+    const event = new MessageEvent(notification.event, {
+        data: JSON.stringify(notification.data ?? {}),
+    });
+    notificationListeners.get(notification.event)?.forEach(listener => listener(event));
+}
+
 function lerDados(event) {
     try {
         return JSON.parse(event.data);
-    } catch (e) {
+    } catch {
         return {};
     }
 }
 
-// 5. Conexão SSE e Gerenciamento de Notificações em Tempo Real
-function conectarSSE() {
-    const statusBadge = document.getElementById("statusSSE");
+function processarEventoGraphQL(frame) {
+    let eventName = "message";
+    const dataLines = [];
 
-    if (eventSource) {
-        eventSource.close();
+    for (const line of frame.split(/\r\n|\r|\n/)) {
+        if (!line || line.startsWith(":")) continue;
+
+        const separator = line.indexOf(":");
+        const field = separator === -1 ? line : line.slice(0, separator);
+        let value = separator === -1 ? "" : line.slice(separator + 1);
+        if (value.startsWith(" ")) value = value.slice(1);
+
+        if (field === "event") eventName = value;
+        if (field === "data") dataLines.push(value);
     }
 
-    eventSource = new EventSource(`${API}/notificacoes`);
+    if (eventName === "complete") return true;
 
-    eventSource.onopen = () => {
-        statusBadge.textContent = "Conectado";
-        statusBadge.className = "status-badge connected";
-        adicionarMensagem("⚡ Conectado ao canal SSE");
-    };
+    if (eventName === "next" && dataLines.length) {
+        const executionResult = JSON.parse(dataLines.join("\n"));
 
-    // Mensagem Genérica
-    eventSource.onmessage = (event) => {
-        adicionarMensagem(`📩 Notificação: ${event.data}`);
-    };
-
-    // Eventos específicos do fluxo de pedidos (o nome do evento é a routing key)
-    eventSource.addEventListener("pedido.criado", (event) => {
-        const dados = lerDados(event);
-        const itens = (dados.products || []).map((p) => `${p.quantity}x produto #${p.id}`).join(", ");
-        adicionarMensagem(`🚀 Pedido #${dados.id} criado (${itens}). Aguardando confirmação do estoque...`);
-    });
-
-    eventSource.addEventListener("pedido.estoque_ok", (event) => {
-        adicionarMensagem(`✅ Pedido #${lerDados(event).id}: Estoque Confirmado! Reservado com sucesso.`);
-    });
-
-    eventSource.addEventListener("estoque.indisponivel", (event) => {
-        const dados = lerDados(event);
-        const itens = (dados.produtos_indisponiveis || []).join(", ");
-        adicionarMensagem(`❌ Pedido #${dados.id}: Estoque Indisponível${itens ? ` (${itens})` : ""}! Pedido cancelado.`);
-    });
-
-    // Evento de Pagamento Pendente -> ABRE O MOCK EM NOVA ABA
-    eventSource.addEventListener("pagamento.pendente", (event) => {
-        const dados = lerDados(event);
-        const link = dados.link || "";
-
-        adicionarMensagem(`💳 Pedido #${dados.id}: Pagamento Pendente! Abrindo checkout externo...`);
-
-        if (link.startsWith("http")) {
-            window.open(link, "_blank"); // Abre o Mock de Pagamento em nova aba
-            // se o navegador bloquear a nova aba, dá para abrir pelo link no painel
-            adicionarLink(`Abrir pagamento do pedido #${dados.id}`, link);
+        if (executionResult.errors?.length) {
+            const messages = executionResult.errors.map(error => error.message).join("; ");
+            adicionarMensagem(`⚠️ Erro na subscription: ${messages}`);
         }
-    });
 
-    eventSource.addEventListener("pagamento.aprovado", (event) => {
-        adicionarMensagem(`💰 Pedido #${lerDados(event).id}: Pagamento Aprovado! Processando envio...`);
-    });
+        const notification = executionResult.data?.notifications;
+        if (notification?.event) emitirNotificacao(notification);
+    }
 
-    eventSource.addEventListener("pagamento.recusado", (event) => {
-        adicionarMensagem(`🔴 Pedido #${lerDados(event).id}: Pagamento Recusado! Pedido cancelado.`);
-    });
-
-    eventSource.addEventListener("pagamento.reprovado", () => {
-        adicionarMensagem("🔴 Pagamento Reprovado!");
-    });
-
-    eventSource.addEventListener("pedido.enviado", (event) => {
-        adicionarMensagem(`🚚 Pedido #${lerDados(event).id}: Pedido Enviado! Nota fiscal emitida e produto despachado.`);
-    });
-
-    eventSource.onerror = () => {
-        statusBadge.textContent = "Erro/Desconectado";
-        statusBadge.className = "status-badge disconnected";
-        adicionarMensagem("⚠️ Conexão SSE encerrada ou com erro. Tentando reconectar...");
-    };
+    return false;
 }
 
-// Ao abrir a página: carrega o catálogo e já conecta o SSE
+// Lê o fluxo SSE retornado pelo GraphQL over SSE.
+// Cada evento "next" contém um ExecutionResult GraphQL.
+async function consumirFluxoSSE(response, signal) {
+    if (!response.body) {
+        throw new Error("O navegador não disponibilizou o stream da resposta.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    try {
+        while (!signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) return;
+
+            buffer += decoder.decode(value, { stream: true });
+
+            while (true) {
+                const match = /\r\n\r\n|\n\n|\r\r/.exec(buffer);
+                if (!match) break;
+
+                const frame = buffer.slice(0, match.index);
+                buffer = buffer.slice(match.index + match[0].length);
+
+                if (processarEventoGraphQL(frame)) return;
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+function aguardar(ms, signal) {
+    return new Promise(resolve => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+
+        const timeout = setTimeout(finalizar, ms);
+        function finalizar() {
+            clearTimeout(timeout);
+            signal.removeEventListener("abort", finalizar);
+            resolve();
+        }
+        signal.addEventListener("abort", finalizar, { once: true });
+    });
+}
+
+// Subscription GraphQL via SSE, sem bibliotecas externas.
+async function executarSubscription(signal) {
+    const query = `
+        subscription Notifications {
+            notifications {
+                event
+                data
+            }
+        }
+    `;
+
+    let retryDelay = 1000;
+    const statusBadge = document.getElementById("statusSSE");
+
+    while (!signal.aborted) {
+        try {
+            const response = await fetch(API, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body: JSON.stringify({ query }),
+                signal,
+            });
+
+            if (!response.ok) {
+                const body = await response.text();
+                throw new Error(`HTTP ${response.status}: ${body}`);
+            }
+
+            if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+                const body = await response.text();
+                throw new Error(`O endpoint não retornou SSE: ${body}`);
+            }
+
+            statusBadge.textContent = "Conectado";
+            statusBadge.className = "status-badge connected";
+            adicionarMensagem("⚡ Subscription GraphQL conectada via SSE");
+
+            await consumirFluxoSSE(response, signal);
+            if (signal.aborted) return;
+            throw new Error("O stream GraphQL foi encerrado.");
+        } catch (err) {
+            if (signal.aborted) return;
+
+            statusBadge.textContent = "Reconectando";
+            statusBadge.className = "status-badge disconnected";
+            console.error("Erro na subscription GraphQL:", err);
+            adicionarMensagem(`⚠️ Conexão interrompida: ${err.message}. Tentando novamente...`);
+
+            await aguardar(retryDelay, signal);
+            retryDelay = Math.min(retryDelay * 2, 30000);
+        }
+    }
+}
+
+function conectarSubscription() {
+    subscriptionController?.abort();
+    subscriptionController = new AbortController();
+
+    const statusBadge = document.getElementById("statusSSE");
+    statusBadge.textContent = "Conectando";
+    statusBadge.className = "status-badge disconnected";
+
+    executarSubscription(subscriptionController.signal);
+}
+
+// Eventos específicos: nomes e payloads permanecem iguais aos do SSE anterior.
+adicionarListenerNotificacao("pedido.criado", (event) => {
+    const dados = lerDados(event);
+    const itens = (dados.products || []).map(p => `${p.quantity}x produto #${p.id}`).join(", ");
+    adicionarMensagem(`🚀 Pedido #${dados.id} criado (${itens}). Aguardando confirmação do estoque...`);
+});
+
+adicionarListenerNotificacao("pedido.estoque_ok", (event) => {
+    adicionarMensagem(`✅ Pedido #${lerDados(event).id}: Estoque Confirmado! Reservado com sucesso.`);
+});
+
+adicionarListenerNotificacao("estoque.indisponivel", (event) => {
+    const dados = lerDados(event);
+    const itens = (dados.produtos_indisponiveis || []).join(", ");
+    adicionarMensagem(`❌ Pedido #${dados.id}: Estoque Indisponível${itens ? ` (${itens})` : ""}! Pedido cancelado.`);
+});
+
+adicionarListenerNotificacao("promocao.disponivel", (event) => {
+    const dados = lerDados(event);
+    adicionarMensagem(`🔥 Promoção: ${dados.produto} (${dados.categoria}) com ${dados.desconto}% de desconto. De R$ ${Number(dados.preco_original).toFixed(2)} por R$ ${Number(dados.preco_promocional).toFixed(2)}.`);
+});
+
+adicionarListenerNotificacao("pagamento.pendente", (event) => {
+    const dados = lerDados(event);
+    const link = dados.link || "";
+
+    adicionarMensagem(`💳 Pedido #${dados.id}: Pagamento Pendente! Abrindo checkout externo...`);
+    if (link.startsWith("http")) {
+        window.open(link, "_blank", "noopener,noreferrer");
+        adicionarLink(`Abrir pagamento do pedido #${dados.id}`, link);
+    }
+});
+
+adicionarListenerNotificacao("pagamento.aprovado", (event) => {
+    adicionarMensagem(`💰 Pedido #${lerDados(event).id}: Pagamento Aprovado! Processando envio...`);
+});
+
+adicionarListenerNotificacao("pagamento.recusado", (event) => {
+    adicionarMensagem(`🔴 Pedido #${lerDados(event).id}: Pagamento Recusado! Pedido cancelado.`);
+});
+
+adicionarListenerNotificacao("pedido.enviado", (event) => {
+    adicionarMensagem(`🚚 Pedido #${lerDados(event).id}: Pedido Enviado! Nota fiscal emitida e produto despachado.`);
+});
+
 window.onload = () => {
     carregarProdutos();
-    conectarSSE();
+    conectarSubscription();
 };
+
+window.addEventListener("beforeunload", () => {
+    subscriptionController?.abort();
+});
 </script>
+
 </body>
 </html>
