@@ -4,7 +4,7 @@ Trabalhos do curso de Sistemas de Informação (BSI), organizados por disciplina
 
 ## Disciplinas
 
-- [Sistemas Distribuídos](./Sistemas Distribuídos (SD)/) - Python: microsserviços e API REST.
+- [Sistemas Distribuídos](./Sistemas%20Distribuídos%20(SD)/README.md) — microsserviços, comunicação entre serviços e APIs.
 - [Desenvolvimento Integrado de Sistemas](./Desenvolvimento%20Integrado%20de%20Sistemas/) — Go: solver de reconstrução de imagem (gradiente conjugado) com cache e agendador
 - [Estruturas de Dados](./Estruturas%20de%20Dados/) — C++: TADs genéricos de lista (List, SortedList, Vector) com menu e profiler
 - [Estruturas de Dados 2](./Estruturas%20de%20Dados%202/) — C/C++: árvores (AVL, binárias, tries), heaps, hash tables e grafos
